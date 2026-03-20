@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  # Проверка go-кода на стилистические и компиляционные ошибки
+  golangci:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.10
+
+  # Проверка работы сервиса внутренними тестами
+  gotest:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+
+      - name: test
+        run: go test -v ./...
+
+  # Проверка доступности MinIO и создание тестового бакета
+  validate-minio:
+    name: validate minio
+    runs-on: ubuntu-latest
+
+    services:
+      minio:
+        image: minio/minio:latest
+        ports:
+          - 9000:9000
+          - 9001:9001
+        env:
+          MINIO_ROOT_USER:     minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+        options: >-
+          --health-cmd="curl -f http://localhost:9000/minio/health/live || exit 1"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Wait for MinIO
+        run: |
+          until curl -sf http://localhost:9000/minio/health/live; do
+            echo "Waiting for MinIO..."
+            sleep 1
+          done
+          echo "MinIO is ready"
+
+      - name: Install mc (MinIO client)
+        run: |
+          curl -sS https://dl.min.io/client/mc/release/linux-amd64/mc -o /usr/local/bin/mc
+          chmod +x /usr/local/bin/mc
+
+      - name: Configure mc alias
+        run: mc alias set local http://localhost:9000 minioadmin minioadmin
+
+      - name: Create test bucket
+        run: mc mb local/mapps-assets-ci
+
+      - name: Verify bucket exists
+        run: |
+          mc ls local/mapps-assets-ci
+          echo "Bucket mapps-assets-ci is accessible"
+
+      - name: Run integration tests with MinIO
+        run: go test -v ./...
+        env:
+          S3_ENDPOINT:          http://localhost:9000
+          S3_REGION:            us-east-1
+          S3_BUCKET:            mapps-assets-ci
+          S3_ACCESS_KEY_ID:     minioadmin
+          S3_SECRET_ACCESS_KEY: minioadmin
+          S3_PRESIGN_TTL:       15m
+
+  # Сборка проекта в докер контейнер
+  build:
+    if: always() && needs.golangci.result == 'success' && needs.gotest.result == 'success' && needs.validate-minio.result == 'success'
+    needs: [ golangci, gotest, validate-minio ]
+    name: building the binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: docker build
+        run: docker build -t ${{ secrets.DOCKER_LOGIN }}/mappsassetmanager:latest .
+
+      - name: docker login
+        run: |
+          echo ${{ secrets.DOCKER_AT }} | docker login -u ${{ secrets.DOCKER_LOGIN }} --password-stdin
+
+      - name: docker push
+        run: docker push ${{ secrets.DOCKER_LOGIN }}/mappsassetmanager:latest

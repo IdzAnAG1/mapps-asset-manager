@@ -1,0 +1,37 @@
+name: CD
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types:
+      - completed
+
+jobs:
+  deployment:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: self-hosted
+    steps:
+      - name: Docker login
+        run: |
+          echo ${{ secrets.DOCKER_AT }} | docker login -u ${{ secrets.DOCKER_LOGIN }} --password-stdin
+
+      - name: Create mapps_asset_manager.env
+        run: echo "${{ secrets.ENV }}" > $HOME/mapps_asset_manager.env
+
+      - name: Download docker-compose.yml
+        run: curl -o ${HOME}/docker-compose.yml https://raw.githubusercontent.com/${{ github.repository }}/refs/heads/main/docker-compose.yaml
+
+      - name: Drop oldest containers
+        run: docker compose -f $HOME/docker-compose.yml down
+
+      - name: Fetch new image
+        run: docker compose -f $HOME/docker-compose.yml pull
+
+      - name: Up MinIO container
+        run: docker compose -f $HOME/docker-compose.yml up -d minio
+
+      - name: Create bucket
+        run: docker compose -f $HOME/docker-compose.yml up create-bucket
+
+      - name: Up app container
+        run: docker compose -f $HOME/docker-compose.yml up -d app
