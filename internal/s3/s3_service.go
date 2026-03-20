@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -35,13 +34,12 @@ type AssetMeta struct {
 }
 
 type Service struct {
-	client           *s3.Client
-	presignClient    *s3.PresignClient
-	bucket           string
-	presignTTL       time.Duration
-	internalEndpoint string
-	publicEndpoint   string
-	logger           *slog.Logger
+	client              *s3.Client
+	presignClient       *s3.PresignClient
+	publicPresignClient *s3.PresignClient
+	bucket              string
+	presignTTL          time.Duration
+	logger              *slog.Logger
 }
 
 func New(cfg config.S3Config, logger *slog.Logger) (*Service, error) {
@@ -79,16 +77,29 @@ func New(cfg config.S3Config, logger *slog.Logger) (*Service, error) {
 
 	client := s3.NewFromConfig(awsCfg, clientOpts...)
 
+	publicClientOpts := []func(*s3.Options){}
+	if cfg.PublicEndpoint != "" {
+		logger.Debug("s3: using public endpoint for presign", "public_endpoint", cfg.PublicEndpoint)
+		publicClientOpts = append(publicClientOpts,
+			func(o *s3.Options) {
+				o.BaseEndpoint = aws.String(cfg.PublicEndpoint)
+				o.UsePathStyle = true
+			},
+		)
+	} else {
+		publicClientOpts = clientOpts
+	}
+	publicClient := s3.NewFromConfig(awsCfg, publicClientOpts...)
+
 	logger.Info("s3: client initialized", "bucket", cfg.Bucket, "region", cfg.Region, "presign_ttl", cfg.PresignTTL)
 
 	return &Service{
-		client:           client,
-		presignClient:    s3.NewPresignClient(client),
-		bucket:           cfg.Bucket,
-		presignTTL:       cfg.PresignTTL,
-		internalEndpoint: cfg.Endpoint,
-		publicEndpoint:   cfg.PublicEndpoint,
-		logger:           logger,
+		client:              client,
+		presignClient:       s3.NewPresignClient(client),
+		publicPresignClient: s3.NewPresignClient(publicClient),
+		bucket:              cfg.Bucket,
+		presignTTL:          cfg.PresignTTL,
+		logger:              logger,
 	}, nil
 }
 
@@ -98,7 +109,7 @@ func (s *Service) GetModelUploadURL(ctx context.Context, name, format, mimeType 
 
 	s.logger.Debug("s3: generating model presigned PUT URL", "model_id", modelID, "key", key, "mime_type", mimeType)
 
-	req, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
+	req, err := s.publicPresignClient.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(s.bucket),
 		Key:         aws.String(key),
 		ContentType: aws.String(mimeType),
@@ -113,7 +124,7 @@ func (s *Service) GetModelUploadURL(ctx context.Context, name, format, mimeType 
 	}
 
 	s.logger.Info("s3: model upload URL generated", "model_id", modelID, "key", key, "ttl", s.presignTTL)
-	return s.toPublicURL(req.URL), modelID, nil
+	return req.URL, modelID, nil
 }
 
 func (s *Service) GetModel(ctx context.Context, modelID string) (*ModelMeta, error) {
@@ -166,7 +177,7 @@ func (s *Service) GetAssetUploadURL(ctx context.Context, name, mimeType string) 
 
 	s.logger.Debug("s3: generating asset presigned PUT URL", "asset_id", assetID, "key", key, "mime_type", mimeType)
 
-	req, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
+	req, err := s.publicPresignClient.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(s.bucket),
 		Key:         aws.String(key),
 		ContentType: aws.String(mimeType),
@@ -181,7 +192,7 @@ func (s *Service) GetAssetUploadURL(ctx context.Context, name, mimeType string) 
 	}
 
 	s.logger.Info("s3: asset upload URL generated", "asset_id", assetID, "key", key, "ttl", s.presignTTL)
-	return s.toPublicURL(req.URL), assetID, nil
+	return req.URL, assetID, nil
 }
 
 func (s *Service) GetAsset(ctx context.Context, assetID string) (*AssetMeta, error) {
@@ -218,13 +229,6 @@ func (s *Service) GetAsset(ctx context.Context, assetID string) (*AssetMeta, err
 	}, nil
 }
 
-func (s *Service) toPublicURL(url string) string {
-	if s.publicEndpoint == "" || s.internalEndpoint == "" {
-		return url
-	}
-	return strings.Replace(url, s.internalEndpoint, s.publicEndpoint, 1)
-}
-
 func (s *Service) modelKey(modelID, format string) string {
 	if format != "" {
 		return fmt.Sprintf("%s/%s.%s", keyPrefixModels, modelID, format)
@@ -239,7 +243,7 @@ func (s *Service) assetKey(assetID string) string {
 func (s *Service) presignGetURL(ctx context.Context, key string) (string, error) {
 	s.logger.Debug("s3: generating presigned GET URL", "key", key, "ttl", s.presignTTL)
 
-	req, err := s.presignClient.PresignGetObject(ctx, &s3.GetObjectInput{
+	req, err := s.publicPresignClient.PresignGetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	}, s3.WithPresignExpires(s.presignTTL))
@@ -249,5 +253,5 @@ func (s *Service) presignGetURL(ctx context.Context, key string) (string, error)
 	}
 
 	s.logger.Debug("s3: presigned GET URL generated", "key", key)
-	return s.toPublicURL(req.URL), nil
+	return req.URL, nil
 }
