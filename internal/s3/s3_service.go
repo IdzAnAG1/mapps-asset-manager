@@ -20,14 +20,12 @@ const (
 	keyPrefixAssets = "assets"
 )
 
-// ModelMeta — метаданные 3D модели, хранятся как object metadata в S3.
 type ModelMeta struct {
 	Name   string
 	Format string
 	URL    string
 }
 
-// AssetMeta — метаданные текстуры/ассета, хранятся как object metadata в S3.
 type AssetMeta struct {
 	Name     string
 	MimeType string
@@ -35,8 +33,6 @@ type AssetMeta struct {
 	Size     int64
 }
 
-// Service инкапсулирует работу с S3: presigned URL для upload/download,
-// получение метаданных объектов через HeadObject.
 type Service struct {
 	client        *s3.Client
 	presignClient *s3.PresignClient
@@ -45,26 +41,31 @@ type Service struct {
 	logger        *slog.Logger
 }
 
-// New создаёт и возвращает S3 Service.
-// Если S3Config.Endpoint задан — используется кастомный endpoint (MinIO, LocalStack и др.)
 func New(cfg config.S3Config, logger *slog.Logger) (*Service, error) {
+	logger.Debug("s3: initializing client", "endpoint", cfg.Endpoint, "region", cfg.Region, "bucket", cfg.Bucket)
+
 	optFns := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithRegion(cfg.Region),
 	}
 
 	if cfg.AccessKeyID != "" && cfg.SecretAccessKey != "" {
+		logger.Debug("s3: using static credentials")
 		optFns = append(optFns, awsconfig.WithCredentialsProvider(
 			credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
 		))
+	} else {
+		logger.Warn("s3: no credentials provided, falling back to default credential chain")
 	}
 
 	awsCfg, err := awsconfig.LoadDefaultConfig(context.Background(), optFns...)
 	if err != nil {
+		logger.Error("s3: failed to load aws config", "error", err)
 		return nil, fmt.Errorf("load aws config: %w", err)
 	}
 
 	clientOpts := []func(*s3.Options){}
 	if cfg.Endpoint != "" {
+		logger.Debug("s3: using custom endpoint", "endpoint", cfg.Endpoint)
 		clientOpts = append(clientOpts,
 			func(o *s3.Options) {
 				o.BaseEndpoint = aws.String(cfg.Endpoint)
@@ -75,6 +76,8 @@ func New(cfg config.S3Config, logger *slog.Logger) (*Service, error) {
 
 	client := s3.NewFromConfig(awsCfg, clientOpts...)
 
+	logger.Info("s3: client initialized", "bucket", cfg.Bucket, "region", cfg.Region, "presign_ttl", cfg.PresignTTL)
+
 	return &Service{
 		client:        client,
 		presignClient: s3.NewPresignClient(client),
@@ -84,13 +87,11 @@ func New(cfg config.S3Config, logger *slog.Logger) (*Service, error) {
 	}, nil
 }
 
-// --- Models ---
-
-// GetModelUploadURL генерирует presigned PUT URL для загрузки 3D модели.
-// Возвращает URL и сгенерированный model_id.
 func (s *Service) GetModelUploadURL(ctx context.Context, name, format, mimeType string) (uploadURL, modelID string, err error) {
 	modelID = uuid.NewString()
 	key := s.modelKey(modelID, format)
+
+	s.logger.Debug("s3: generating model presigned PUT URL", "model_id", modelID, "key", key, "mime_type", mimeType)
 
 	req, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(s.bucket),
@@ -102,36 +103,41 @@ func (s *Service) GetModelUploadURL(ctx context.Context, name, format, mimeType 
 		},
 	}, s3.WithPresignExpires(s.presignTTL))
 	if err != nil {
+		s.logger.Error("s3: failed to presign model PUT", "model_id", modelID, "key", key, "error", err)
 		return "", "", fmt.Errorf("presign model upload: %w", err)
 	}
 
-	s.logger.Info("model upload URL generated", "model_id", modelID, "key", key)
+	s.logger.Info("s3: model upload URL generated", "model_id", modelID, "key", key, "ttl", s.presignTTL)
 	return req.URL, modelID, nil
 }
 
-// GetModel возвращает метаданные модели и presigned GET URL для скачивания.
 func (s *Service) GetModel(ctx context.Context, modelID string) (*ModelMeta, error) {
-	// Ищем объект по prefix, так как расширение (.glb, .obj, ...) может варьироваться
 	prefix := fmt.Sprintf("%s/%s", keyPrefixModels, modelID)
+
+	s.logger.Debug("s3: listing objects for model", "model_id", modelID, "prefix", prefix)
 
 	listOut, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 		Bucket: aws.String(s.bucket),
 		Prefix: aws.String(prefix),
 	})
 	if err != nil {
+		s.logger.Error("s3: failed to list model objects", "model_id", modelID, "prefix", prefix, "error", err)
 		return nil, fmt.Errorf("list model objects: %w", err)
 	}
 	if len(listOut.Contents) == 0 {
+		s.logger.Warn("s3: model not found", "model_id", modelID, "prefix", prefix)
 		return nil, fmt.Errorf("model %q not found", modelID)
 	}
 
 	key := aws.ToString(listOut.Contents[0].Key)
+	s.logger.Debug("s3: model object found", "model_id", modelID, "key", key)
 
 	head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	})
 	if err != nil {
+		s.logger.Error("s3: failed to head model object", "model_id", modelID, "key", key, "error", err)
 		return nil, fmt.Errorf("head model object: %w", err)
 	}
 
@@ -140,6 +146,8 @@ func (s *Service) GetModel(ctx context.Context, modelID string) (*ModelMeta, err
 		return nil, err
 	}
 
+	s.logger.Info("s3: model metadata fetched", "model_id", modelID, "name", head.Metadata["name"], "format", head.Metadata["format"])
+
 	return &ModelMeta{
 		Name:   head.Metadata["name"],
 		Format: head.Metadata["format"],
@@ -147,13 +155,11 @@ func (s *Service) GetModel(ctx context.Context, modelID string) (*ModelMeta, err
 	}, nil
 }
 
-// --- Assets ---
-
-// GetAssetUploadURL генерирует presigned PUT URL для загрузки текстуры/ассета.
-// Возвращает URL и сгенерированный asset_id.
 func (s *Service) GetAssetUploadURL(ctx context.Context, name, mimeType string) (uploadURL, assetID string, err error) {
 	assetID = uuid.NewString()
 	key := s.assetKey(assetID)
+
+	s.logger.Debug("s3: generating asset presigned PUT URL", "asset_id", assetID, "key", key, "mime_type", mimeType)
 
 	req, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket:      aws.String(s.bucket),
@@ -165,22 +171,25 @@ func (s *Service) GetAssetUploadURL(ctx context.Context, name, mimeType string) 
 		},
 	}, s3.WithPresignExpires(s.presignTTL))
 	if err != nil {
+		s.logger.Error("s3: failed to presign asset PUT", "asset_id", assetID, "key", key, "error", err)
 		return "", "", fmt.Errorf("presign asset upload: %w", err)
 	}
 
-	s.logger.Info("asset upload URL generated", "asset_id", assetID, "key", key)
+	s.logger.Info("s3: asset upload URL generated", "asset_id", assetID, "key", key, "ttl", s.presignTTL)
 	return req.URL, assetID, nil
 }
 
-// GetAsset возвращает метаданные ассета и presigned GET URL для скачивания.
 func (s *Service) GetAsset(ctx context.Context, assetID string) (*AssetMeta, error) {
 	key := s.assetKey(assetID)
+
+	s.logger.Debug("s3: fetching asset metadata", "asset_id", assetID, "key", key)
 
 	head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	})
 	if err != nil {
+		s.logger.Error("s3: failed to head asset object", "asset_id", assetID, "key", key, "error", err)
 		return nil, fmt.Errorf("head asset object %q: %w", assetID, err)
 	}
 
@@ -194,6 +203,8 @@ func (s *Service) GetAsset(ctx context.Context, assetID string) (*AssetMeta, err
 		size = *head.ContentLength
 	}
 
+	s.logger.Info("s3: asset metadata fetched", "asset_id", assetID, "name", head.Metadata["name"], "size", size)
+
 	return &AssetMeta{
 		Name:     head.Metadata["name"],
 		MimeType: head.Metadata["mime-type"],
@@ -201,8 +212,6 @@ func (s *Service) GetAsset(ctx context.Context, assetID string) (*AssetMeta, err
 		Size:     size,
 	}, nil
 }
-
-// --- helpers ---
 
 func (s *Service) modelKey(modelID, format string) string {
 	if format != "" {
@@ -216,12 +225,17 @@ func (s *Service) assetKey(assetID string) string {
 }
 
 func (s *Service) presignGetURL(ctx context.Context, key string) (string, error) {
+	s.logger.Debug("s3: generating presigned GET URL", "key", key, "ttl", s.presignTTL)
+
 	req, err := s.presignClient.PresignGetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	}, s3.WithPresignExpires(s.presignTTL))
 	if err != nil {
+		s.logger.Error("s3: failed to presign GET", "key", key, "error", err)
 		return "", fmt.Errorf("presign get object %q: %w", key, err)
 	}
+
+	s.logger.Debug("s3: presigned GET URL generated", "key", key)
 	return req.URL, nil
 }
