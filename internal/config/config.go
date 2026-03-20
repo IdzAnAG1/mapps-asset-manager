@@ -19,6 +19,7 @@ type Logger struct {
 
 type S3Config struct {
 	Endpoint        string        `env:"S3_ENDPOINT"`
+	PublicEndpoint  string        `env:"S3_PUBLIC_ENDPOINT"`
 	Region          string        `env:"S3_REGION"           envDefault:"us-east-1"`
 	Bucket          string        `env:"S3_BUCKET"           envDefault:"mapps-assets"`
 	AccessKeyID     string        `env:"S3_ACCESS_KEY_ID"`

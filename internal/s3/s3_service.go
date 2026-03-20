@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -34,11 +35,13 @@ type AssetMeta struct {
 }
 
 type Service struct {
-	client        *s3.Client
-	presignClient *s3.PresignClient
-	bucket        string
-	presignTTL    time.Duration
-	logger        *slog.Logger
+	client           *s3.Client
+	presignClient    *s3.PresignClient
+	bucket           string
+	presignTTL       time.Duration
+	internalEndpoint string
+	publicEndpoint   string
+	logger           *slog.Logger
 }
 
 func New(cfg config.S3Config, logger *slog.Logger) (*Service, error) {
@@ -79,11 +82,13 @@ func New(cfg config.S3Config, logger *slog.Logger) (*Service, error) {
 	logger.Info("s3: client initialized", "bucket", cfg.Bucket, "region", cfg.Region, "presign_ttl", cfg.PresignTTL)
 
 	return &Service{
-		client:        client,
-		presignClient: s3.NewPresignClient(client),
-		bucket:        cfg.Bucket,
-		presignTTL:    cfg.PresignTTL,
-		logger:        logger,
+		client:           client,
+		presignClient:    s3.NewPresignClient(client),
+		bucket:           cfg.Bucket,
+		presignTTL:       cfg.PresignTTL,
+		internalEndpoint: cfg.Endpoint,
+		publicEndpoint:   cfg.PublicEndpoint,
+		logger:           logger,
 	}, nil
 }
 
@@ -108,7 +113,7 @@ func (s *Service) GetModelUploadURL(ctx context.Context, name, format, mimeType 
 	}
 
 	s.logger.Info("s3: model upload URL generated", "model_id", modelID, "key", key, "ttl", s.presignTTL)
-	return req.URL, modelID, nil
+	return s.toPublicURL(req.URL), modelID, nil
 }
 
 func (s *Service) GetModel(ctx context.Context, modelID string) (*ModelMeta, error) {
@@ -176,7 +181,7 @@ func (s *Service) GetAssetUploadURL(ctx context.Context, name, mimeType string) 
 	}
 
 	s.logger.Info("s3: asset upload URL generated", "asset_id", assetID, "key", key, "ttl", s.presignTTL)
-	return req.URL, assetID, nil
+	return s.toPublicURL(req.URL), assetID, nil
 }
 
 func (s *Service) GetAsset(ctx context.Context, assetID string) (*AssetMeta, error) {
@@ -213,6 +218,13 @@ func (s *Service) GetAsset(ctx context.Context, assetID string) (*AssetMeta, err
 	}, nil
 }
 
+func (s *Service) toPublicURL(url string) string {
+	if s.publicEndpoint == "" || s.internalEndpoint == "" {
+		return url
+	}
+	return strings.Replace(url, s.internalEndpoint, s.publicEndpoint, 1)
+}
+
 func (s *Service) modelKey(modelID, format string) string {
 	if format != "" {
 		return fmt.Sprintf("%s/%s.%s", keyPrefixModels, modelID, format)
@@ -237,5 +249,5 @@ func (s *Service) presignGetURL(ctx context.Context, key string) (string, error)
 	}
 
 	s.logger.Debug("s3: presigned GET URL generated", "key", key)
-	return req.URL, nil
+	return s.toPublicURL(req.URL), nil
 }

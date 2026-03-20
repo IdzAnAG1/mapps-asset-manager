@@ -45,6 +45,7 @@ services:
       - ./mapps_asset_manager.env
     environment:
       S3_ENDPOINT: http://minio:9000
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT}
     ports:
       - "${EXTERNAL_PORT}:${APP_CONTAINER_PORT}"
 
