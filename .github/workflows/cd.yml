@@ -22,16 +22,16 @@ jobs:
         run: curl -o ${HOME}/asset-manager-docker-compose.yml https://raw.githubusercontent.com/${{ github.repository }}/refs/heads/main/docker-compose.yaml
 
       - name: Drop oldest containers
-        run: docker compose -f $HOME/asset-manager-docker-compose.yml down
+        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml down
 
       - name: Fetch new image
-        run: docker compose -f $HOME/asset-manager-docker-compose.yml pull
+        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml pull
 
       - name: Up MinIO container
-        run: docker compose -f $HOME/asset-manager-docker-compose.yml up -d minio
+        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml up -d minio
 
       - name: Create bucket
-        run: docker compose -f $HOME/asset-manager-docker-compose.yml up create-bucket
+        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml up create-bucket
 
       - name: Up app container
-        run: docker compose -f $HOME/asset-manager-docker-compose.yml up -d app
+        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml up -d app
