@@ -15,23 +15,26 @@ jobs:
         run: |
           echo ${{ secrets.DOCKER_AT }} | docker login -u ${{ secrets.DOCKER_LOGIN }} --password-stdin
 
-      - name: Create mapps_asset_manager.env
-        run: echo "${{ secrets.ENV }}" > $HOME/mapps_asset_manager.env
+      - name: Prepare deploy directory
+        run: mkdir -p $HOME/mapps/asset_manager
+
+      - name: Create env file
+        run: echo "${{ secrets.ENV }}" > $HOME/mapps/asset_manager/mapps_asset_manager.env
 
       - name: Download docker-compose.yml
-        run: curl -o ${HOME}/asset-manager-docker-compose.yml https://raw.githubusercontent.com/${{ github.repository }}/refs/heads/main/docker-compose.yaml
+        run: curl -o $HOME/mapps/asset_manager/docker-compose.yml https://raw.githubusercontent.com/${{ github.repository }}/refs/heads/main/docker-compose.yaml
 
       - name: Drop oldest containers
-        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml down
+        run: docker compose --project-name mapps-asset-manager --env-file $HOME/mapps/asset_manager/mapps_asset_manager.env -f $HOME/mapps/asset_manager/docker-compose.yml down
 
       - name: Fetch new image
-        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml pull
+        run: docker compose --project-name mapps-asset-manager --env-file $HOME/mapps/asset_manager/mapps_asset_manager.env -f $HOME/mapps/asset_manager/docker-compose.yml pull
 
       - name: Up MinIO container
-        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml up -d minio
+        run: docker compose --project-name mapps-asset-manager --env-file $HOME/mapps/asset_manager/mapps_asset_manager.env -f $HOME/mapps/asset_manager/docker-compose.yml up -d minio
 
       - name: Create bucket
-        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml up create-bucket
+        run: docker compose --project-name mapps-asset-manager --env-file $HOME/mapps/asset_manager/mapps_asset_manager.env -f $HOME/mapps/asset_manager/docker-compose.yml up create-bucket
 
       - name: Up app container
-        run: docker compose --env-file $HOME/mapps_asset_manager.env -f $HOME/asset-manager-docker-compose.yml up -d app
+        run: docker compose --project-name mapps-asset-manager --env-file $HOME/mapps/asset_manager/mapps_asset_manager.env -f $HOME/mapps/asset_manager/docker-compose.yml up -d app
